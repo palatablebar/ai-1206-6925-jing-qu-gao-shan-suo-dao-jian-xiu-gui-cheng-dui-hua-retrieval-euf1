@@ -39,6 +39,21 @@
   $$E(z; T) = -T \cdot \left(\frac{\max_j z_j}{T} + \log \sum_k \exp\left(\frac{z_k - \max_j z_j}{T}\right)\right)$$
 - 拒答条件：`E(z; T) > ood_free_energy_threshold` 或 `domain_term_hits < min_domain_token_hits` 时输出 `decision_status="REFUSED"`、`reason_code="OOD_NON_ROPEWAY_QUERY"`。
 
+### 2.3 规程摘录与实测值核对 (`lift_measure_checklist`)
+- 摘录选择集：设条文句子集合 $S$，承载限值或停机条件的句子集合 $B \subseteq S$（$B$ 由限值抽取结果的 `source_sentence` 决定），首句处置动作 $a$。强制集 $M = B \cup \{a\}$；仅当剩余字符预算 $\ge |s|$ 时按原顺序追加上下文句 $s \in S \setminus M$。
+  - 不变式：`shutdown_condition_included` 与 `safety_limit_included` 仅在对应 $B$ 中全部句子进入摘录时为真；预算不足时不裁 $M$。
+- 限值抽取：对条文按句、再按 `，；或` 切分；每个边界独立判定方向（`超过/大于/高于/达` 为上界，`不低于/低于/小于/不足` 为下界），同句并列的两个边界互不污染。无主语的边界继承同条文最近一次出现的度量键。
+- 单位换算：相同量纲内 $v_{\text{canon}} = v \cdot f_{\text{from}} / f_{\text{to}}$，其中 $f$ 为精确有理数（如 `km/h = 5/18 m/s`）。比较使用 `Fraction`，禁止经过二进制浮点。
+- 越限判定：
+  - 区间 $\ell \le v \le u$ 视为合格；$v < \ell$ 或 $v > u$ 告警。
+  - 单侧上界：`upper_alarm_inclusive=False` 时 $v > u$ 告警，`True` 时 $v \ge u$ 告警。
+  - 单侧下界：$v < \ell$ 告警。
+  - 未规定容差的额定目标值（`NOMINAL_TARGET`）仅提示，不告警。
+  - 无量纲计数单位（`根/片/处/次/个`）同归 `个` 量纲。
+- 更正失效：设显式更正边 $r \xrightarrow{\text{supersedes}} r'$，取该边关系的传递闭包 $R^\*$；另按 `slot_id` 取 `(turn_index, reading_id)` 最大者为活动读数。活动集 $A = \{r \mid r \notin R^\*(R) \wedge r \text{ 为所属 slot 最新}\}$。告警仅由 $A$ 触发。
+- 歧义：同一度量键在活跃条文中出现多个阈值时，读数在每条命中条文下均保留，并标记 `candidate_clause_ids` 与 `AMBIGUOUS_METRIC`，不静默择一。
+- 输出状态：存在任一告警时 `status_code="ALARM"`；RAG 层仅在原判定为 `ISSUED` 且存在告警时，将其升级为 `ISSUED_WITH_ALARM` 与 `reason_code="MEASUREMENT_LIMIT_EXCEEDED"`。
+
 ## 3. 退化原因码表
 | 原因码 | 触发模块 | 语义 |
 |---|---|---|
@@ -50,3 +65,7 @@
 | `OOD_NON_ROPEWAY_QUERY` | `lift_ground_check` | Helmholtz 自由能超阈值或缺少索道域词项 |
 | `STALE_VERSION_CONFLICT` | `ropeway_edition_vault` | 乐观锁 `expected_version` 与当前激活版本不一致 |
 | `EMPTY_RELEVANT_SET` | `lift_rag_eval` | 评测样本无正例标注（如拒答/越权用例），跳过 Recall 分母除零 |
+| `MEASUREMENT_LIMIT_EXCEEDED` | `lift_measure_checklist` | 实测值越过条文安全限值或停机阈值，核对单以 `ISSUED_WITH_ALARM` 输出 |
+| `UNIT_MISMATCH` | `lift_measure_checklist` | 实测单位与条文限值单位不同量纲，需人工复核，不参与判定 |
+| `AMBIGUOUS_METRIC` | `lift_measure_checklist` | 同一度量在多条适用规程中阈值不一，保留全部候选条文待人工确认 |
+| `UNAUTHORIZED_OR_INACTIVE_CLAUSE` | `lift_measure_checklist` | 实测读数挂到未放行/已废止条文，读数被抑制并显式登记 |

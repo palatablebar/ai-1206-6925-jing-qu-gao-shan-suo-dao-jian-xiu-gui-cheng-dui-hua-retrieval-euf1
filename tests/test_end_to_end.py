@@ -102,7 +102,115 @@ class TestEndToEndCablewayRag(unittest.TestCase):
         self.assertNotIn("CW-GRIP-101", after["cited_clauses"])
         self.assertEqual(after["edition_id"], "SOP-CW-2026-R3")
 
-    def test_offline_evaluation_reports_zero_leakage(self) -> None:
+    def test_measurement_checklist_joins_excerpt_alarm_and_correction(self) -> None:
+        # First reading is below the 28.5 kN floor; the follow-up correction
+        # reuses the same slot and must retire the alarming value.
+        res = self.engine.ask(
+            query="T826抱索器碟形弹簧预紧扭矩和静抱索力",
+            credential=self.senior,
+            station_id="SUMMIT_ST",
+            query_time_utc="2026-06-15T08:00:00Z",
+            measurements=[
+                {
+                    "reading_id": "M1",
+                    "clause_id": "CW-GRIP-101",
+                    "metric_key": "GRIP_STATIC_FORCE",
+                    "value": "28.1",
+                    "unit": "kN",
+                    "slot_id": "grip_force",
+                    "turn_index": 1,
+                },
+                {
+                    "reading_id": "M2",
+                    "clause_id": "CW-GRIP-101",
+                    "metric_key": "GRIP_STATIC_FORCE",
+                    "value": "28.9",
+                    "unit": "kN",
+                    "slot_id": "grip_force",
+                    "turn_index": 2,
+                },
+                {
+                    "reading_id": "M3",
+                    "clause_id": "CW-GRIP-102",
+                    "metric_key": "JAW_GAP",
+                    "value": "1.62",
+                    "unit": "mm",
+                },
+            ],
+        )
+        checklist = res["measurement_checklist"]
+        grip_row = next(row for row in checklist["rows"] if row["clause_id"] == "CW-GRIP-101")
+        self.assertFalse(grip_row["alarm"])
+        self.assertEqual([check["reading_id"] for check in grip_row["checks"]], ["M2"])
+        self.assertIn("M1", {r["reading_id"] for r in checklist["superseded_readings"]})
+        self.assertEqual(grip_row["checks"][0]["status"], "WITHIN_LIMIT")
+
+        # The jaw gap exceeds the 1.2 mm upper bound and must raise the alarm.
+        jaw_row = next(row for row in checklist["rows"] if row["clause_id"] == "CW-GRIP-102")
+        self.assertTrue(jaw_row["alarm"])
+        self.assertIn("超过上限 1.2mm", jaw_row["alarm_reasons"][0])
+        self.assertEqual(res["decision_status"], "ISSUED_WITH_ALARM")
+        self.assertEqual(res["reason_code"], "MEASUREMENT_LIMIT_EXCEEDED")
+        # Excerpts must still carry the shutdown condition from the clause body.
+        self.assertTrue(grip_row["shutdown_condition_included"])
+        self.assertTrue(jaw_row["shutdown_condition_included"])
+
+    def test_withheld_clause_reading_is_suppressed_not_alarmed(self) -> None:
+        res = self.engine.ask(
+            query="紧急制动风速联锁旁路与安全总监特批停运条件",
+            credential=self.junior,
+            station_id="MID_ST",
+            query_time_utc="2026-06-15T08:00:00Z",
+            measurements=[
+                {
+                    "reading_id": "W-SECRET",
+                    "clause_id": "CW-EMERG-401",
+                    "metric_key": "WIND_SPEED",
+                    "value": "19",
+                    "unit": "m/s",
+                }
+            ],
+        )
+        checklist = res["measurement_checklist"]
+        self.assertEqual(checklist["alarm_clause_ids"], [])
+        self.assertNotIn("CW-EMERG-401", {row["clause_id"] for row in checklist["rows"]})
+        suppressed = checklist["suppressed_readings"]
+        self.assertEqual([item["reading_id"] for item in suppressed], ["W-SECRET"])
+        self.assertEqual(suppressed[0]["reason_code"], "UNAUTHORIZED_OR_INACTIVE_CLAUSE")
+
+    def test_measurement_boundary_conversion_does_not_flip_verdict(self) -> None:
+        director = TechnicianCredential(
+            tech_id="TECH-DIR-04",
+            name="赵敏",
+            cert_no="TS-ROPE-SD-0007",
+            role_level="SAFETY_DIRECTOR",
+            endorsed_stations=("SUMMIT_ST", "MID_ST", "BASE_ST"),
+            endorsed_subsystems=("DETACHABLE_GRIP", "WIRE_ROPE", "HYDRAULIC_BRAKE", "TOUCH_SHEAVE", "RESCUE_EVAC"),
+            valid_from="2025-01-01T00:00:00Z",
+            valid_until="2028-01-01T00:00:00Z",
+        )
+        res = self.engine.ask(
+            query="大风覆冰瞬时风速停机阈值",
+            credential=director,
+            station_id="SUMMIT_ST",
+            query_time_utc="2026-06-15T08:00:00Z",
+            measurements=[
+                {
+                    "reading_id": "W1",
+                    "clause_id": "CW-EMERG-401",
+                    "metric_key": "WIND_SPEED",
+                    "value": "64.8",
+                    "unit": "km/h",
+                }
+            ],
+        )
+        row = next(
+            row for row in res["measurement_checklist"]["rows"] if row["clause_id"] == "CW-EMERG-401"
+        )
+        self.assertFalse(row["alarm"])
+        self.assertEqual(row["checks"][0]["canonical_value"], "18")
+
+
         root = Path(__file__).resolve().parents[1]
         sample_dir = root / "sample_data"
         rev_eval = json.loads((sample_dir / "revision_cycles_and_eval.json").read_text(encoding="utf-8"))

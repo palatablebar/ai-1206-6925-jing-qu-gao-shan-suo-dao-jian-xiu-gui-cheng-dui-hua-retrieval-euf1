@@ -18,7 +18,7 @@ ROUTE_CATALOG: tuple[dict[str, str], ...] = (
     {"method": "POST", "path": "/api/lexer/normalize", "summary": "Multi-turn query normalization with offsets"},
     {"method": "POST", "path": "/api/acl/prune", "summary": "Pre-retrieval technician certificate ACL pruning"},
     {"method": "POST", "path": "/api/revisions/resolve", "summary": "Revision chain SCC DAG resolution"},
-    {"method": "POST", "path": "/api/rag/ask", "summary": "Full grounded maintenance checklist query"},
+    {"method": "POST", "path": "/api/rag/ask", "summary": "Full grounded maintenance checklist query with field measurements"},
     {"method": "POST", "path": "/api/editions/publish", "summary": "Optimistic-lock SOP edition publish"},
     {"method": "POST", "path": "/api/editions/rollback", "summary": "Safety rollback to previous SOP edition"},
     {"method": "GET", "path": "/api/ledger/entries", "summary": "Inspect SHA-256 hash-chained ledger entries"},
@@ -192,6 +192,7 @@ class CablewayRequestHandler(BaseHTTPRequestHandler):
                     condition=body.get("condition"),
                     top_k=int(body.get("top_k", 5)),
                     record_ledger=bool(body.get("record_ledger", True)),
+                    measurements=body.get("measurements", []),
                 )
                 self._send_json(HTTPStatus.OK, res)
                 return

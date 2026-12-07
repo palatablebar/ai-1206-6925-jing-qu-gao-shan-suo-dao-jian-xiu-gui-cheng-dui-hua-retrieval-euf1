@@ -13,6 +13,7 @@
 | `ropeway_rev_resolver` | 修订链 Tarjan 强连通消环为 DAG 与废止条文阻断 | `POST /api/revisions/resolve` | `src/cableway_ops_rag/ropeway_rev_resolver/service.py` | `tests/test_ropeway_rev_resolver.py` |
 | `cable_clause_fuser` | BM25 词项与工况特征向量 RRF 尺度不变多路融合 | `POST /api/rag/ask` | `src/cableway_ops_rag/cable_clause_fuser/service.py` | `tests/test_cable_clause_fuser.py` |
 | `lift_ground_check` | Helmholtz 自由能 OOD 拒答与逐句引文溯源校验 | `POST /api/rag/ask` | `src/cableway_ops_rag/lift_ground_check/service.py` | `tests/test_lift_ground_check.py` |
+| `lift_measure_checklist` | 规程摘录与实测读数合表核对、限值提取、精确单位换算与更正失效 | `POST /api/rag/ask` | `src/cableway_ops_rag/lift_measure_checklist/service.py` | `tests/test_lift_measure_checklist.py` |
 | `ropeway_edition_vault` | WAL 乐观锁发版/废止/回切与 `config_hash` 广播失效 | `POST /api/editions/publish` | `src/cableway_ops_rag/ropeway_edition_vault/service.py` | `tests/test_ropeway_edition_vault.py` |
 | `cable_cite_ledger` | SHA-256 哈希链检修核对单台账与 `os.replace` 原子导出 | `GET /api/ledger/entries` | `src/cableway_ops_rag/cable_cite_ledger/service.py` | `tests/test_cable_cite_ledger.py` |
 | `lift_rag_eval` | Recall@K、引文可溯率与越权零泄漏率安全离线评测 | `CLI eval` / `POST /api/eval/run` | `src/cableway_ops_rag/lift_rag_eval/service.py` | `tests/test_lift_rag_eval.py` |
@@ -27,6 +28,9 @@
 | 非索道旅游咨询或无证据生成诱导 | 模型在低证据状态下编造检修步骤或引用失效条文 | 温度缩放校准结合 Helmholtz 自由能阈值拒答，并逐句校验引文版号与词项重合度 | `src/cableway_ops_rag/lift_ground_check/service.py` | `tests/test_lift_ground_check.py::TestLiftGroundCheck::test_helmholtz_ood_rejection_and_ece_reduction` |
 | 并发发版与下线废止时版本冲突 | 陈旧请求覆盖新规程或下游缓存继续提供旧条文 | `BEGIN IMMEDIATE` 事务校验 `expected_version`，同步广播新 `config_hash` 失效三处缓存 | `src/cableway_ops_rag/ropeway_edition_vault/service.py` | `tests/test_end_to_end.py::TestEndToEndCablewayRag::test_edition_revocation_broadcast_invalidates_all_caches` |
 | 越权查询或空标注评测集合 | `0/0` 除零异常或隐蔽泄露越权召回候选 | 空相关集与零句输出分桶独立统计，同时严格核查召回列表与引文列表零越权命中 | `src/cableway_ops_rag/lift_rag_eval/service.py` | `tests/test_lift_rag_eval.py::TestLiftRagEval::test_empty_relevant_and_zero_hit_safe_metrics` |
+| 抢修时整条规程铺开拖慢定位，摘短又漏掉处置条件 | 摘录裁掉后半段的安全限值与停机条件，检修按缺失阈值作业 | 摘录强制包含首句处置动作与全部承载限值/停机条件的句子，即使超预算也不裁；剩余预算才补上下文句 | `src/cableway_ops_rag/lift_measure_checklist/excerpts.py` | `tests/test_lift_measure_checklist.py::TestExcerptCoverage` |
+| 实测值单位与条文不同（km/h 对 m/s、cm 对 mm） | 二进制浮点或十进制舍入把恰好等于阈值的读数翻成越限 | 换算与比较全程使用 `Fraction` 精确有理数，仅显示层做舍入 | `src/cableway_ops_rag/lift_measure_checklist/units.py` | `tests/test_lift_measure_checklist.py::TestExactUnitConversion` |
+| 追问更正实测值后旧读数仍参与比对 | 已作废的旧读数继续触发告警，技师误停机 | 按 `supersedes_reading_id` 传递闭包与 `slot_id` 最新值双重淘汰旧读数，仅活动读数参与告警 | `src/cableway_ops_rag/lift_measure_checklist/service.py` | `tests/test_lift_measure_checklist.py::TestChecklistJoin` |
 
 ## 4. 核心一致性与工程不变式
 - **版本单调与失效广播一致性**：`ropeway_edition_vault` 每次执行发版、条文废止或回切均在 SQLite WAL `BEGIN IMMEDIATE` 锁下严格递增版本号、写入 `sop_active_pointer` 与 `sop_invalidation_events`，并同步调用 `license_acl_pruner`、`ropeway_rev_resolver`、`cable_cite_ledger` 清理旧 `config_hash` 缓存。

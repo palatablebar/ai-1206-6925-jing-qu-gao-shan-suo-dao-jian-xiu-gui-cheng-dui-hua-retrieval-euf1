@@ -11,16 +11,17 @@
 - **修订链消环与废止屏蔽**：`ropeway_rev_resolver` 通过迭代 Tarjan 强连通分量检测规程修订链中的自环与多节点环并拆解为有序有向无环图，彻底阻断已废止与已被替代的旧条文进入检索池。
 - **多路尺度不变融合**：`cable_clause_fuser` 将 Okapi BM25 词项召回与高山索道工况特征向量余弦相似度通过倒数秩融合（RRF）与曝光位置纠偏合并，不受通道分值量纲缩放影响。
 - **OOD 拒答与逐句溯源**：`lift_ground_check` 基于温度缩放校准概率与 Helmholtz 自由能拦截非索道分布外提问，并逐句核对核对单条目的有效引文标签与词项重合度。
+- **规程摘录与实测值同表核对**：`lift_measure_checklist` 把授权条文的摘录与技师实测读数合并为一张核对清单：摘录强制保留承载安全限值与停机条件的句子（含后半段无主语、并列的阈值），实测值越限即告警；单位换算走精确有理数，舍入不改变判定；追问更正读数后旧读数自动失效、不再触发告警。
 - **版本乐观锁与广播失效**：`ropeway_edition_vault` 基于 SQLite WAL `BEGIN IMMEDIATE` 事务实现规程发布、条文废止与安全回切，更新 `config_hash` 并同步失效下游缓存。
 - **防篡改台账与离线评测**：`cable_cite_ledger` 维护 SHA-256 哈希链核对单台账并支持 `os.replace` 原子快照导出；`lift_rag_eval` 提供空命中安全处理下的 Recall@K、引文可溯率与越权零泄漏率评测。
 
 ## 目录结构
 
-- `src/cableway_ops_rag/`：8 个独立业务子包与顶层编排、SQLite WAL 存储、HTTP API 与 CLI
+- `src/cableway_ops_rag/`：9 个独立业务子包与顶层编排、SQLite WAL 存储、HTTP API 与 CLI
 - `configs/`：`ropeway_rag_policy.json` 与 `cableway_sops_seed.json`
 - `sample_data/`：包含多轮脏文本、边界持证有效期、修订环与评测用例的样本数据
 - `docs/`：`DESIGN.md` 与 `SPEC.md`
-- `tests/`：8 个子包单元测试与端到端集成测试
+- `tests/`：9 个子包单元测试与端到端集成测试
 
 ## 快速运行
 
@@ -45,7 +46,7 @@ PYTHONPATH=src python3 -m cableway_ops_rag.cli serve --host 0.0.0.0 --port 8000
 - `POST /api/lexer/normalize`：多轮追问清洗与偏移还原
 - `POST /api/acl/prune`：持证岗位前置权限裁剪与重叠窗检测
 - `POST /api/revisions/resolve`：修订链消环与废止条文过滤
-- `POST /api/rag/ask`：完整检修核对单检索、OOD 拒答与溯源落账
+- `POST /api/rag/ask`：完整检修核对单检索、OOD 拒答与溯源落账（请求体可带 `measurements` 实测读数数组）
 - `POST /api/editions/publish`：乐观锁发布新版本规程并广播缓存失效
 - `POST /api/editions/rollback`：安全回切至指定历史规程版本
 - `GET /api/ledger/entries`：查看哈希链台账及完整性校验结果

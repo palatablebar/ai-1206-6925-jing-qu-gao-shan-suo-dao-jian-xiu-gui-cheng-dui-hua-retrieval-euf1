@@ -17,6 +17,8 @@ from cableway_ops_rag.grip_dialog_lexer.service import GripDialogLexer
 from cableway_ops_rag.license_acl_pruner.contracts import TechnicianCredential
 from cableway_ops_rag.license_acl_pruner.service import LicenseAclPruner
 from cableway_ops_rag.lift_ground_check.service import LiftGroundChecker
+from cableway_ops_rag.lift_measure_checklist.contracts import MeasurementReading, reading_from_mapping
+from cableway_ops_rag.lift_measure_checklist.service import MeasurementChecklistBuilder
 from cableway_ops_rag.lift_rag_eval.contracts import EvalCase, EvalPrediction, EvalReport
 from cableway_ops_rag.lift_rag_eval.service import LiftRagEvaluator
 from cableway_ops_rag.ropeway_edition_vault.service import RopewayEditionVault
@@ -79,6 +81,9 @@ class CablewayOpsRagEngine:
             min_sentence_overlap=float(ood_cfg.get("min_sentence_overlap", 0.15)),
         )
         self.ledger = CableCiteLedger(self.db)
+        self.measurement_builder = MeasurementChecklistBuilder(
+            excerpt_char_budget=int(ret_cfg.get("checklist_excerpt_char_budget", 220))
+        )
         self.vault = RopewayEditionVault(
             self.db,
             acl_pruner=self.acl_pruner,
@@ -120,6 +125,7 @@ class CablewayOpsRagEngine:
         condition: ConditionProfile | Mapping[str, Any] | None = None,
         top_k: int = 5,
         record_ledger: bool = True,
+        measurements: Sequence[MeasurementReading | Mapping[str, Any]] = (),
     ) -> dict[str, Any]:
         """Run full ACL-pruned, revision-resolved, citation-grounded maintenance query pipeline."""
         q_time = query_time_utc or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -163,6 +169,11 @@ class CablewayOpsRagEngine:
             top_k=top_k,
         )
         max_bm25 = max((c.bm25_raw for c in fusion.candidates), default=0.0)
+        retrieval_hits = [
+            candidate
+            for candidate in fusion.candidates
+            if candidate.bm25_raw > 0.0 and candidate.clause_id in eligible_map
+        ]
 
         # 5. Helmholtz free-energy OOD check & sentence-level grounding
         ood = self.ground_checker.assess_ood(
@@ -205,11 +216,7 @@ class CablewayOpsRagEngine:
                 "ACL_PRUNED_ALL_CANDIDATES" if not eligible_clauses else "ZERO_LEXICAL_MATCH_IN_ELIGIBLE_POOL"
             )
         else:
-            positive_hits = [
-                eligible_map[cand.clause_id]
-                for cand in fusion.candidates
-                if cand.bm25_raw > 0.0 and cand.clause_id in eligible_map
-            ]
+            positive_hits = [eligible_map[candidate.clause_id] for candidate in retrieval_hits]
             checklist_sentences = self.ground_checker.synthesize_checklist_sentences(
                 top_clauses=positive_hits,
                 edition_id=active.edition_id,
@@ -229,6 +236,22 @@ class CablewayOpsRagEngine:
         )
         checklist_lines = tuple(item.statement for item in grounding.items if item.verified)
 
+        # 6. Join authorized excerpts with field measurements.  Only clauses that
+        # already survived ACL pruning and revision resolution may appear here, so
+        # a withheld clause can never be surfaced (or alarm) through a reading.
+        measurement_report = self._build_measurement_checklist(
+            eligible_clauses=eligible_clauses,
+            eligible_map=eligible_map,
+            measurements=measurements,
+            edition_id=active.edition_id,
+            matched_clause_ids=[candidate.clause_id for candidate in retrieval_hits],
+        )
+        if measurement_report["has_alarm"] and decision_status == "ISSUED":
+            # Keep the checklist usable, but never let an out-of-limit reading be
+            # reported as a plain verified checklist.
+            decision_status = "ISSUED_WITH_ALARM"
+            reason_code = "MEASUREMENT_LIMIT_EXCEEDED"
+
         ledger_entry = None
         if record_ledger:
             entry_id = f"CHK-{uuid.uuid4().hex[:12].upper()}"
@@ -243,7 +266,7 @@ class CablewayOpsRagEngine:
                 decision_status=decision_status,
                 reason_code=reason_code,
                 cited_clauses=cited_ids,
-                checklist_lines=checklist_lines,
+                checklist_lines=checklist_lines + tuple(measurement_report["ledger_lines"]),
                 recorded_at_utc=q_time,
             )
 
@@ -303,8 +326,59 @@ class CablewayOpsRagEngine:
             "checklist": list(checklist_lines),
             "cited_clauses": list(cited_ids),
             "grounding_ratio": grounding.grounding_ratio,
+            "measurement_alarm": bool(measurement_report["has_alarm"]),
+            "measurement_alarm_clause_ids": list(measurement_report["alarm_clause_ids"]),
+            "measurement_checklist": dict(measurement_report),
             "ledger_entry_hash": ledger_entry.entry_hash if ledger_entry else None,
         }
+
+    def _build_measurement_checklist(
+        self,
+        *,
+        eligible_clauses: Sequence[Mapping[str, Any]],
+        eligible_map: Mapping[str, Mapping[str, Any]],
+        measurements: Sequence[MeasurementReading | Mapping[str, Any]],
+        edition_id: str,
+        matched_clause_ids: Sequence[str] | None = None,
+    ) -> dict[str, Any]:
+        """Restrict readings to the authorized, retrieval-matched clause subset.
+
+        A reading whose clause was pruned by ACL or blocked by revision resolution
+        is suppressed from evaluation and surfaced with an explicit reason, so it
+        can neither alarm nor leak a withheld clause's threshold.
+        """
+        accepted: list[MeasurementReading] = []
+        suppressed: list[dict[str, Any]] = []
+        for idx, item in enumerate(measurements):
+            reading = (
+                item
+                if isinstance(item, MeasurementReading)
+                else reading_from_mapping(item, default_id=f"RD-{idx}")
+            )
+            if not reading.clause_id or reading.clause_id in eligible_map:
+                accepted.append(reading)
+            else:
+                suppressed.append(
+                    {
+                        **reading.to_dict(),
+                        "reason_code": "UNAUTHORIZED_OR_INACTIVE_CLAUSE",
+                    }
+                )
+        report = self.measurement_builder.build(
+            eligible_clauses,
+            accepted,
+            edition_id,
+            matched_clause_ids=matched_clause_ids,
+        )
+        payload = report.to_dict()
+        payload["suppressed_readings"] = suppressed
+        payload["ledger_lines"] = [
+            f"告警 {check.clause_id} {check.limit_label or check.metric_key}: {check.detail}"
+            for row in report.rows
+            for check in row.checks
+            if check.alarm
+        ]
+        return payload
 
     def evaluate_cases(
         self,

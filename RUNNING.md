@@ -12,4 +12,10 @@ bash scripts/solo-dev.sh
 .venv/bin/python -m pytest -q
 ```
 
+若当前环境没有 `.venv`，可直接用系统 Python：
+
+```sh
+PYTHONPATH=src python3 -m pytest -q
+```
+
 启动服务时沿用 README 里的业务入口，把 `docker compose exec -T app` 去掉；不要先尝试 Docker。

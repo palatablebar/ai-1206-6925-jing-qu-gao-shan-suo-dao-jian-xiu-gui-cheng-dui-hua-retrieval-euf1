@@ -148,6 +148,20 @@ def run_degraded(db_path: str | None = None) -> dict[str, Any]:
         }
 
 
+def _parse_measurement(text: str) -> dict[str, str]:
+    """Parse CLAUSE_ID:METRIC:VALUE:UNIT (clause may be empty for metric-only matching)."""
+    parts = [piece.strip() for piece in text.split(":")]
+    if len(parts) != 4:
+        raise SystemExit(f"Malformed --measurement {text!r}; expected CLAUSE_ID:METRIC:VALUE:UNIT")
+    clause_id, metric, value, unit = parts
+    return {
+        "clause_id": clause_id,
+        "metric_key": metric,
+        "value": value,
+        "unit": unit,
+    }
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="cableway-ops-rag")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -169,6 +183,13 @@ def build_parser() -> argparse.ArgumentParser:
     ask_p.add_argument("--query", required=True)
     ask_p.add_argument("--query-time", default="2026-06-15T08:00:00Z")
     ask_p.add_argument("--db-path", default=None)
+    ask_p.add_argument(
+        "--measurement",
+        action="append",
+        default=[],
+        metavar="CLAUSE_ID:METRIC:VALUE:UNIT",
+        help="Field reading to join into the checklist, e.g. CW-GRIP-101:GRIP_STATIC_FORCE:28.4:kN",
+    )
 
     eval_p = sub.add_parser("eval", help="Run offline benchmark evaluation")
     eval_p.add_argument("--db-path", default=None)
@@ -211,6 +232,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 credential=techs[args.tech_id],
                 station_id=args.station_id,
                 query_time_utc=args.query_time,
+                measurements=[_parse_measurement(text) for text in args.measurement],
             )
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0
